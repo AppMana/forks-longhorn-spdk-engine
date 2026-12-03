@@ -1,13 +1,25 @@
 package spdk
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/longhorn/longhorn-spdk-engine/pkg/api"
 	lhtypes "github.com/longhorn/longhorn-spdk-engine/pkg/types"
 
 	. "gopkg.in/check.v1"
 )
+
+// newTestReplicaBackend is a test-only helper that builds a replicaBackend
+// with explicit mode/address so the tests can exercise mode-state branches in
+// engine helpers without going through connectNVMfBdev.
+func newTestReplicaBackend(name, address string, mode lhtypes.Mode) *replicaBackend {
+	u := newReplicaBackend(name, address, nil)
+	u.SetMode(mode)
+	return u
+}
 
 // Tests for ensureReplicaModeForInfoUpdate, which is called by
 // checkAndUpdateInfoFromReplicasNoLock — a function now invoked at the end of
@@ -15,59 +27,59 @@ import (
 func (s *TestSuite) TestEnsureReplicaModeForInfoUpdateRWQualifies(c *C) {
 	fmt.Println("Testing ensureReplicaModeForInfoUpdate: RW mode qualifies for info update")
 
-	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount)
-	rs := &EngineReplicaStatus{Mode: lhtypes.ModeRW, Address: "10.0.0.1:1234"}
+	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
+	rs := newTestReplicaBackend("replica-1", "10.0.0.1:1234", lhtypes.ModeRW)
 
 	ok := e.ensureReplicaModeForInfoUpdate("replica-1", rs)
 
 	c.Assert(ok, Equals, true)
-	c.Assert(rs.Mode, Equals, lhtypes.Mode(lhtypes.ModeRW))
+	c.Assert(rs.Mode(), Equals, lhtypes.Mode(lhtypes.ModeRW))
 }
 
 func (s *TestSuite) TestEnsureReplicaModeForInfoUpdateWOQualifies(c *C) {
 	fmt.Println("Testing ensureReplicaModeForInfoUpdate: WO mode qualifies for info update")
 
-	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount)
-	rs := &EngineReplicaStatus{Mode: lhtypes.ModeWO, Address: "10.0.0.1:1234"}
+	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
+	rs := newTestReplicaBackend("replica-1", "10.0.0.1:1234", lhtypes.ModeWO)
 
 	ok := e.ensureReplicaModeForInfoUpdate("replica-1", rs)
 
 	c.Assert(ok, Equals, true)
-	c.Assert(rs.Mode, Equals, lhtypes.Mode(lhtypes.ModeWO))
+	c.Assert(rs.Mode(), Equals, lhtypes.Mode(lhtypes.ModeWO))
 }
 
 func (s *TestSuite) TestEnsureReplicaModeForInfoUpdateERRDoesNotQualify(c *C) {
 	fmt.Println("Testing ensureReplicaModeForInfoUpdate: ERR mode does not qualify")
 
-	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount)
-	rs := &EngineReplicaStatus{Mode: lhtypes.ModeERR, Address: "10.0.0.1:1234"}
+	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
+	rs := newTestReplicaBackend("replica-1", "10.0.0.1:1234", lhtypes.ModeERR)
 
 	ok := e.ensureReplicaModeForInfoUpdate("replica-1", rs)
 
 	c.Assert(ok, Equals, false)
-	c.Assert(rs.Mode, Equals, lhtypes.Mode(lhtypes.ModeERR))
+	c.Assert(rs.Mode(), Equals, lhtypes.Mode(lhtypes.ModeERR))
 }
 
 func (s *TestSuite) TestEnsureReplicaModeForInfoUpdateUnexpectedModeDowngradesToERR(c *C) {
 	fmt.Println("Testing ensureReplicaModeForInfoUpdate: unexpected mode is downgraded to ERR")
 
-	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount)
-	rs := &EngineReplicaStatus{Mode: lhtypes.Mode("UNKNOWN"), Address: "10.0.0.1:1234"}
+	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
+	rs := newTestReplicaBackend("replica-1", "10.0.0.1:1234", lhtypes.Mode("UNKNOWN"))
 
 	ok := e.ensureReplicaModeForInfoUpdate("replica-1", rs)
 
 	c.Assert(ok, Equals, false)
-	c.Assert(rs.Mode, Equals, lhtypes.Mode(lhtypes.ModeERR))
+	c.Assert(rs.Mode(), Equals, lhtypes.Mode(lhtypes.ModeERR))
 }
 
 // Tests for checkAndUpdateInfoFromReplicasNoLock with edge-case replica maps.
 // This function is now called by BackupRestoreFinish after setting replicas
 // to ModeRW.
 func (s *TestSuite) TestCheckAndUpdateInfoFromReplicasNoLockEmptyMap(c *C) {
-	fmt.Println("Testing checkAndUpdateInfoFromReplicasNoLock: empty ReplicaStatusMap does not panic")
+	fmt.Println("Testing checkAndUpdateInfoFromReplicasNoLock: empty backends does not panic")
 
-	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount)
-	e.ReplicaStatusMap = map[string]*EngineReplicaStatus{}
+	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
+	e.backends = map[string]Backend{}
 
 	// Should not panic with empty map
 	e.checkAndUpdateInfoFromReplicasNoLock()
@@ -76,10 +88,10 @@ func (s *TestSuite) TestCheckAndUpdateInfoFromReplicasNoLockEmptyMap(c *C) {
 func (s *TestSuite) TestCheckAndUpdateInfoFromReplicasNoLockAllERRSkipped(c *C) {
 	fmt.Println("Testing checkAndUpdateInfoFromReplicasNoLock: all-ERR replicas are skipped without network calls")
 
-	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount)
-	e.ReplicaStatusMap = map[string]*EngineReplicaStatus{
-		"replica-1": {Mode: lhtypes.ModeERR, Address: "10.0.0.1:1234"},
-		"replica-2": {Mode: lhtypes.ModeERR, Address: "10.0.0.2:1234"},
+	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
+	e.backends = map[string]Backend{
+		"replica-1": newTestReplicaBackend("replica-1", "10.0.0.1:1234", lhtypes.ModeERR),
+		"replica-2": newTestReplicaBackend("replica-2", "10.0.0.2:1234", lhtypes.ModeERR),
 	}
 
 	// All replicas are ERR, so ensureReplicaModeForInfoUpdate returns false
@@ -87,14 +99,14 @@ func (s *TestSuite) TestCheckAndUpdateInfoFromReplicasNoLockAllERRSkipped(c *C) 
 	e.checkAndUpdateInfoFromReplicasNoLock()
 
 	// Modes remain ERR (not downgraded further)
-	c.Assert(e.ReplicaStatusMap["replica-1"].Mode, Equals, lhtypes.Mode(lhtypes.ModeERR))
-	c.Assert(e.ReplicaStatusMap["replica-2"].Mode, Equals, lhtypes.Mode(lhtypes.ModeERR))
+	c.Assert(e.backends["replica-1"].Mode(), Equals, lhtypes.Mode(lhtypes.ModeERR))
+	c.Assert(e.backends["replica-2"].Mode(), Equals, lhtypes.Mode(lhtypes.ModeERR))
 }
 
 func (s *TestSuite) TestEngineFrontendTeardownRestoreInitiatorMarksStopped(c *C) {
 	fmt.Println("Testing EngineFrontend.teardownRestoreInitiator marks the temporary restore frontend stopped")
 
-	ef := NewEngineFrontend("ef-a", "engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1))
+	ef := NewEngineFrontend("ef-a", "engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1), nil)
 	ef.State = lhtypes.InstanceStateRunning
 	ef.IsRestoring = true
 	ef.Endpoint = "/dev/longhorn/vol-a"
@@ -117,11 +129,11 @@ func (s *TestSuite) TestEngineFrontendTeardownRestoreInitiatorMarksStopped(c *C)
 func (s *TestSuite) TestEngineReplicaAddRejectedDuringRestore(c *C) {
 	fmt.Println("Testing Engine.ReplicaAdd is rejected while restore is in progress")
 
-	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendEmpty, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount)
+	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendEmpty, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
 	e.State = lhtypes.InstanceStateRunning
 	e.IsRestoring = true
 
-	err := e.ReplicaAdd(nil, "replica-new", "10.0.0.2:20000", false, nil)
+	err := e.ReplicaAdd(nil, "replica-new", "10.0.0.2:20000", false, "", "", "", nil)
 
 	c.Assert(err, NotNil)
 	c.Assert(strings.Contains(err.Error(), "restore is in progress"), Equals, true)
@@ -130,10 +142,10 @@ func (s *TestSuite) TestEngineReplicaAddRejectedDuringRestore(c *C) {
 func (s *TestSuite) TestRecordBackupRestoreStartErrorExposedInRestoreStatus(c *C) {
 	fmt.Println("Testing restore start errors are exposed through Engine.RestoreStatus")
 
-	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendEmpty, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount)
-	e.ReplicaStatusMap = map[string]*EngineReplicaStatus{
-		"replica-1": {Mode: lhtypes.ModeRW, Address: "10.0.0.1:1234"},
-		"replica-2": {Mode: lhtypes.ModeRW, Address: "10.0.0.2:1234"},
+	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendEmpty, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
+	e.backends = map[string]Backend{
+		"replica-1": newTestReplicaBackend("replica-1", "10.0.0.1:1234", lhtypes.ModeRW),
+		"replica-2": newTestReplicaBackend("replica-2", "10.0.0.2:1234", lhtypes.ModeRW),
 	}
 	backupURL := "s3://backupbucket@us-east-1/backupstore?backup=backup-a&volume=vol-a"
 	restoreErr := fmt.Errorf("backup was deleted")
@@ -159,7 +171,7 @@ func (s *TestSuite) TestRecordBackupRestoreStartErrorExposedInRestoreStatus(c *C
 func (s *TestSuite) TestRecordBackupRestoreStartErrorPreservesLastRestored(c *C) {
 	fmt.Println("Testing restore start errors preserve last restored backup")
 
-	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendEmpty, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount)
+	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendEmpty, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
 	e.restore = NewEngineRestore(nil, "s3://backupbucket@us-east-1/backupstore?backup=backup-old&volume=vol-a", "backup-old", e, nil)
 	e.restore.FinishRestore()
 
@@ -170,4 +182,88 @@ func (s *TestSuite) TestRecordBackupRestoreStartErrorPreservesLastRestored(c *C)
 	c.Assert(e.restore.LastRestored, Equals, "backup-old")
 	c.Assert(e.restore.CurrentRestoringBackup, Equals, "backup-new")
 	c.Assert(string(e.restore.State), Equals, "error")
+}
+
+func (s *TestSuite) TestCheckAndUpdateInfoFromReplicasNoLockAppliesBackendView(c *C) {
+	fmt.Println("Testing checkAndUpdateInfoFromReplicasNoLock applies SnapshotMap/Head/ActualSize from Backend.Get()")
+
+	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
+	u := newFakeBackend("r1", "10.0.0.1:1234")
+	u.SetMode(lhtypes.ModeRW)
+	headLvol := &api.Lvol{Name: "vol-head", Parent: "snap-1"}
+	snap := &api.Lvol{Name: "snap-1", CreationTime: time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)}
+	u.View = &BackendView{
+		SpecSize:   100,
+		ActualSize: 50,
+		Head:       headLvol,
+		Snapshots:  map[string]*api.Lvol{"snap-1": snap},
+	}
+	e.backends = map[string]Backend{"r1": u}
+
+	e.checkAndUpdateInfoFromReplicasNoLock()
+
+	c.Assert(e.SnapshotMap, NotNil)
+	c.Assert(e.SnapshotMap["snap-1"], Not(IsNil))
+	c.Assert(e.Head, Not(IsNil))
+	c.Assert(e.Head.Name, Equals, "vol-head")
+	c.Assert(e.ActualSize, Equals, uint64(50))
+}
+
+func (s *TestSuite) TestCheckAndUpdateInfoFromReplicasNoLockMarksERROnGetError(c *C) {
+	fmt.Println("Testing checkAndUpdateInfoFromReplicasNoLock marks backend ERR when Backend.Get() returns an error")
+
+	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
+	u := newFakeBackend("r1", "10.0.0.1:1234")
+	u.SetMode(lhtypes.ModeRW)
+	u.ViewErr = errors.New("backend unavailable")
+	e.backends = map[string]Backend{"r1": u}
+
+	e.checkAndUpdateInfoFromReplicasNoLock()
+
+	c.Assert(e.backends["r1"].Mode(), Equals, lhtypes.Mode(lhtypes.ModeERR))
+}
+
+func (s *TestSuite) TestResolveReplicaAncestorRoutesBackingImageThroughBackend(c *C) {
+	fmt.Println("Testing resolveReplicaAncestor calls BackingImageGet via the Backend interface")
+
+	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
+	u := newFakeBackend("r1", "10.0.0.1:1234")
+	u.SetMode(lhtypes.ModeRW)
+	biSnap := &api.Lvol{Name: "bi-snap"}
+	u.BackingImageView = &api.BackingImage{Snapshot: biSnap}
+	view := &BackendView{
+		BackingImageName: "ubuntu-22.04",
+		LvsUUID:          "lvs-uuid-1",
+		Head:             &api.Lvol{Name: "vol-head", Parent: "bi-snap"},
+		Snapshots:        map[string]*api.Lvol{},
+	}
+
+	ancestor, foundBI, foundSnap, ok := e.resolveReplicaAncestor("r1", view, u, false, false)
+	c.Assert(ok, Equals, true)
+	c.Assert(foundBI, Equals, true)
+	c.Assert(foundSnap, Equals, false) // no snapshots on this backend
+	c.Assert(ancestor, Equals, biSnap)
+	// BackingImageGet was forwarded via the Backend interface, not directly to a replica client.
+	c.Assert(len(u.BackingImageCalls), Equals, 1)
+	c.Assert(u.BackingImageCalls[0].Name, Equals, "ubuntu-22.04")
+	c.Assert(u.BackingImageCalls[0].LvsUUID, Equals, "lvs-uuid-1")
+}
+
+func (s *TestSuite) TestResolveReplicaAncestorMarksERROnBackingImageError(c *C) {
+	fmt.Println("Testing resolveReplicaAncestor marks backend ERR when BackingImageGet fails")
+
+	e := NewEngine("engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 10, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
+	u := newFakeBackend("r1", "10.0.0.1:1234")
+	u.SetMode(lhtypes.ModeRW)
+	u.BackingImageGetErr = errors.New("backing image not found")
+	view := &BackendView{
+		BackingImageName: "ubuntu-22.04",
+		LvsUUID:          "lvs-uuid-1",
+		Head:             &api.Lvol{Name: "vol-head", Parent: "bi-snap"},
+		Snapshots:        map[string]*api.Lvol{},
+	}
+
+	_, _, _, ok := e.resolveReplicaAncestor("r1", view, u, false, false)
+	c.Assert(ok, Equals, false)
+	c.Assert(u.Mode(), Equals, lhtypes.Mode(lhtypes.ModeERR))
 }

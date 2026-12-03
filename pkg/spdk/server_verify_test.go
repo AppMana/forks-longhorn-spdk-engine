@@ -24,7 +24,7 @@ import (
 func (s *TestSuite) TestNewReplicaExistingReplicaUpdatesMetadataIdempotently(c *C) {
 	server := &Server{
 		replicaMap: map[string]*Replica{
-			"r1": NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1)),
+			"r1": NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1), nil),
 		},
 	}
 
@@ -45,7 +45,7 @@ func (s *TestSuite) TestNewReplicaExistingReplicaUpdatesMetadataIdempotently(c *
 func (s *TestSuite) TestNewReplicaExistingReplicaAllowsMatchingMetadata(c *C) {
 	server := &Server{
 		replicaMap: map[string]*Replica{
-			"r1": NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1)),
+			"r1": NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1), nil),
 		},
 	}
 
@@ -132,9 +132,9 @@ func (s *TestSuite) TestBuildLvsUUIDNameMap(c *C) {
 func (s *TestSuite) TestHandleVerifyErrorBrokenPipe(c *C) {
 	fmt.Println("Testing handleVerifyError with broken pipe error")
 
-	replica := NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1))
-	engine := NewEngine("e1", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, make(chan interface{}, 1), defaultTestSnapshotMaxCount)
-	engineFrontend := NewEngineFrontend("ef1", "e1", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1))
+	replica := NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1), nil)
+	engine := NewEngine("e1", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
+	engineFrontend := NewEngineFrontend("ef1", "e1", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1), nil)
 
 	replica.State = lhtypes.InstanceStateRunning
 	engine.State = lhtypes.InstanceStateRunning
@@ -168,7 +168,7 @@ func (s *TestSuite) TestHandleVerifyErrorBrokenPipe(c *C) {
 func (s *TestSuite) TestHandleVerifyErrorNonBrokenPipeNoStateChange(c *C) {
 	fmt.Println("Testing handleVerifyError with non-broken pipe error does not change state")
 
-	replica := NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1))
+	replica := NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1), nil)
 	replica.State = lhtypes.InstanceStateRunning
 
 	state := &verifyState{
@@ -188,7 +188,7 @@ func (s *TestSuite) TestHandleVerifyErrorNonBrokenPipeNoStateChange(c *C) {
 func (s *TestSuite) TestHandleVerifyErrorNoopForNilError(c *C) {
 	fmt.Println("Testing handleVerifyError with nil error does not change state")
 
-	replica := NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1))
+	replica := NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1), nil)
 	replica.State = lhtypes.InstanceStateRunning
 
 	state := &verifyState{
@@ -208,13 +208,13 @@ func (s *TestSuite) TestHandleVerifyErrorNoopForNilError(c *C) {
 func (s *TestSuite) TestHandleVerifyErrorBrokenPipeKeepsStoppedAndError(c *C) {
 	fmt.Println("Testing handleVerifyError with broken pipe error keeps stopped and error states")
 
-	replicaStopped := NewReplica(context.Background(), "r-stopped", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1))
+	replicaStopped := NewReplica(context.Background(), "r-stopped", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1), nil)
 	replicaStopped.State = lhtypes.InstanceStateStopped
 
-	engineErrored := NewEngine("e-err", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, make(chan interface{}, 1), defaultTestSnapshotMaxCount)
+	engineErrored := NewEngine("e-err", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil)
 	engineErrored.State = lhtypes.InstanceStateError
 
-	engineFrontendRunning := NewEngineFrontend("ef-run", "e-err", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1))
+	engineFrontendRunning := NewEngineFrontend("ef-run", "e-err", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1), nil)
 	engineFrontendRunning.State = lhtypes.InstanceStateRunning
 
 	state := &verifyState{
@@ -242,21 +242,104 @@ func (s *TestSuite) TestHandleVerifyErrorBrokenPipeKeepsStoppedAndError(c *C) {
 	c.Assert(engineFrontendRunning.State, Equals, lhtypes.InstanceState(lhtypes.InstanceStateError))
 }
 
+func (s *TestSuite) TestShardSetErrorState(c *C) {
+	fmt.Println("Testing Shard.SetErrorState transitions and update broadcast")
+
+	sh := NewShard("vol-a", 0, "disk-a", "uuid-a", 1<<20, make(chan interface{}, 1))
+	sh.State = lhtypes.InstanceStateRunning
+	sh.SetErrorState()
+	c.Assert(sh.State, Equals, lhtypes.InstanceState(lhtypes.InstanceStateError))
+	c.Assert(len(sh.UpdateCh), Equals, 1)
+
+	// Stopped and Error states are left untouched, with no broadcast.
+	for _, state := range []lhtypes.InstanceState{lhtypes.InstanceStateStopped, lhtypes.InstanceStateError} {
+		sh := NewShard("vol-a", 0, "disk-a", "uuid-a", 1<<20, make(chan interface{}, 1))
+		sh.State = state
+		sh.SetErrorState()
+		c.Assert(sh.State, Equals, state)
+		c.Assert(len(sh.UpdateCh), Equals, 0)
+	}
+}
+
+func (s *TestSuite) TestShardGroupSetErrorState(c *C) {
+	fmt.Println("Testing ShardGroup.SetErrorState transitions and update broadcast")
+
+	sg := NewShardGroup(context.Background(), "sg-1", "vol-1", 4<<20, 2, 1, 64,
+		map[string]*ShardEndpoint{}, false, make(chan interface{}, 1))
+	sg.State = lhtypes.InstanceStateRunning
+	sg.SetErrorState()
+	c.Assert(sg.State, Equals, lhtypes.InstanceState(lhtypes.InstanceStateError))
+	c.Assert(len(sg.UpdateCh), Equals, 1)
+
+	// Stopped and Error states are left untouched, with no broadcast.
+	for _, state := range []lhtypes.InstanceState{lhtypes.InstanceStateStopped, lhtypes.InstanceStateError} {
+		sg := NewShardGroup(context.Background(), "sg-1", "vol-1", 4<<20, 2, 1, 64,
+			map[string]*ShardEndpoint{}, false, make(chan interface{}, 1))
+		sg.State = state
+		sg.SetErrorState()
+		c.Assert(sg.State, Equals, state)
+		c.Assert(len(sg.UpdateCh), Equals, 0)
+	}
+}
+
+func (s *TestSuite) TestHandleVerifyErrorBrokenPipeMarksShardsAndShardGroups(c *C) {
+	fmt.Println("Testing handleVerifyError with broken pipe error marks shards and shardgroups as error")
+
+	shardRunning := NewShard("vol-1", 0, "disk-a", "uuid-a", 1<<20, make(chan interface{}, 1))
+	shardRunning.State = lhtypes.InstanceStateRunning
+	shardStopped := NewShard("vol-1", 1, "disk-a", "uuid-a", 1<<20, make(chan interface{}, 1))
+	shardStopped.State = lhtypes.InstanceStateStopped
+
+	sgRunning := NewShardGroup(context.Background(), "sg-run", "vol-1", 4<<20, 2, 1, 64,
+		map[string]*ShardEndpoint{}, false, make(chan interface{}, 1))
+	sgRunning.State = lhtypes.InstanceStateRunning
+	sgErrored := NewShardGroup(context.Background(), "sg-err", "vol-1", 4<<20, 2, 1, 64,
+		map[string]*ShardEndpoint{}, false, make(chan interface{}, 1))
+	sgErrored.State = lhtypes.InstanceStateError
+
+	state := &verifyState{
+		replicaMapForSync:     map[string]*Replica{},
+		engineMapForSync:      map[string]*Engine{},
+		engineFrontendForSync: map[string]*EngineFrontend{},
+		shardMapForSync: map[string]*Shard{
+			shardRunning.Name: shardRunning,
+			shardStopped.Name: shardStopped,
+		},
+		shardGroupMapForSync: map[string]*ShardGroup{
+			sgRunning.Name: sgRunning,
+			sgErrored.Name: sgErrored,
+		},
+	}
+
+	brokenPipeErr := spdkjsonrpc.JSONClientError{
+		ID:          1,
+		Method:      "mock",
+		ErrorDetail: errors.New("write: broken pipe"),
+	}
+	server := &Server{}
+	server.handleVerifyError(brokenPipeErr, state)
+
+	c.Assert(shardRunning.State, Equals, lhtypes.InstanceState(lhtypes.InstanceStateError))
+	c.Assert(shardStopped.State, Equals, lhtypes.InstanceState(lhtypes.InstanceStateStopped))
+	c.Assert(sgRunning.State, Equals, lhtypes.InstanceState(lhtypes.InstanceStateError))
+	c.Assert(sgErrored.State, Equals, lhtypes.InstanceState(lhtypes.InstanceStateError))
+}
+
 func (s *TestSuite) TestNewVerifyStateLockedCopiesMaps(c *C) {
 	fmt.Println("Testing newVerifyState creates copies of maps while locked")
 
 	server := &Server{
 		replicaMap: map[string]*Replica{
-			"r1": NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1)),
+			"r1": NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1), nil),
 		},
 		engineMap: map[string]*Engine{
-			"e1": NewEngine("e1", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, make(chan interface{}, 1), defaultTestSnapshotMaxCount),
+			"e1": NewEngine("e1", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, make(chan interface{}, 1), defaultTestSnapshotMaxCount, nil),
 		},
 		engineFrontendMap: map[string]*EngineFrontend{
-			"ef1": NewEngineFrontend("ef1", "e1", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1)),
+			"ef1": NewEngineFrontend("ef1", "e1", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1), nil),
 		},
 		backingImageMap: map[string]*BackingImage{
-			"bi1": NewBackingImage(context.Background(), "bi1", "uuid-bi1", "disk-uuid", 1024, "checksum", make(chan interface{}, 1)),
+			"bi1": NewBackingImage(context.Background(), "bi1", "uuid-bi1", "disk-uuid", 1024, "checksum", make(chan interface{}, 1), nil),
 		},
 		spdkClient: nil,
 	}
@@ -286,9 +369,9 @@ func (s *TestSuite) TestNewVerifyStateLockedCopiesMaps(c *C) {
 func (s *TestSuite) TestApplyVerifiedStateSkipsConcurrentReplicaMutation(c *C) {
 	fmt.Println("Testing applyVerifiedState skips stale replica map overwrite after concurrent mutation")
 
-	r1 := NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1))
-	r2 := NewReplica(context.Background(), "r2", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1))
-	replacement := NewReplica(context.Background(), "r2", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1))
+	r1 := NewReplica(context.Background(), "r1", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1), nil)
+	r2 := NewReplica(context.Background(), "r2", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1), nil)
+	replacement := NewReplica(context.Background(), "r2", "disk-a", "uuid-a", 1024, true, make(chan interface{}, 1), nil)
 
 	server := &Server{
 		replicaMap: map[string]*Replica{
@@ -319,6 +402,84 @@ func (s *TestSuite) TestApplyVerifiedStateSkipsConcurrentReplicaMutation(c *C) {
 	defer server.RUnlock()
 	c.Assert(server.replicaMap["r1"], Equals, r1)
 	c.Assert(server.replicaMap["r2"], Equals, replacement)
+}
+
+func (s *TestSuite) TestApplyVerifiedStateSkipsConcurrentShardMutation(c *C) {
+	fmt.Println("Testing applyVerifiedState skips stale shard map overwrite after concurrent mutation")
+
+	sh1 := NewShard("vol-1", 0, "disk-a", "uuid-a", 1<<20, make(chan interface{}, 1))
+	sh2 := NewShard("vol-1", 1, "disk-a", "uuid-a", 1<<20, make(chan interface{}, 1))
+	replacement := NewShard("vol-1", 1, "disk-a", "uuid-a", 1<<20, make(chan interface{}, 1))
+
+	server := &Server{
+		replicaMap: map[string]*Replica{},
+		shardMap: map[string]*Shard{
+			sh1.Name: sh1,
+			sh2.Name: replacement,
+		},
+		shardMapGen:     2, // bumped by delete + create
+		backingImageMap: map[string]*BackingImage{},
+	}
+
+	state := &verifyState{
+		replicaMap: map[string]*Replica{},
+		shardMap: map[string]*Shard{
+			sh1.Name: sh1,
+			sh2.Name: sh2,
+		},
+		shardMapGen:           0, // captured before the mutations
+		replicaMapForSync:     map[string]*Replica{},
+		engineMapForSync:      map[string]*Engine{},
+		engineFrontendForSync: map[string]*EngineFrontend{},
+		backingImageMap:       map[string]*BackingImage{},
+		backingImageForSync:   map[string]*BackingImage{},
+	}
+
+	applied := server.applyVerifiedState(state)
+	c.Assert(applied, Equals, false)
+
+	server.RLock()
+	defer server.RUnlock()
+	c.Assert(server.shardMap[sh1.Name], Equals, sh1)
+	c.Assert(server.shardMap[sh2.Name], Equals, replacement)
+}
+
+func (s *TestSuite) TestApplyVerifiedStateSkipsConcurrentShardGroupMutation(c *C) {
+	fmt.Println("Testing applyVerifiedState skips stale shardgroup map overwrite after concurrent mutation")
+
+	sg1 := NewShardGroup(context.Background(), "sg-1", "vol-1", 4<<20, 2, 1, 64,
+		map[string]*ShardEndpoint{}, false, make(chan interface{}, 1))
+	replacement := NewShardGroup(context.Background(), "sg-1", "vol-1", 4<<20, 2, 1, 64,
+		map[string]*ShardEndpoint{}, false, make(chan interface{}, 1))
+
+	server := &Server{
+		replicaMap: map[string]*Replica{},
+		shardGroupMap: map[string]*ShardGroup{
+			sg1.Name: replacement,
+		},
+		shardGroupMapGen: 2, // bumped by delete + create
+		backingImageMap:  map[string]*BackingImage{},
+	}
+
+	state := &verifyState{
+		replicaMap: map[string]*Replica{},
+		shardGroupMap: map[string]*ShardGroup{
+			sg1.Name: sg1,
+		},
+		shardGroupMapGen:      0, // captured before the mutations
+		replicaMapForSync:     map[string]*Replica{},
+		engineMapForSync:      map[string]*Engine{},
+		engineFrontendForSync: map[string]*EngineFrontend{},
+		backingImageMap:       map[string]*BackingImage{},
+		backingImageForSync:   map[string]*BackingImage{},
+	}
+
+	applied := server.applyVerifiedState(state)
+	c.Assert(applied, Equals, false)
+
+	server.RLock()
+	defer server.RUnlock()
+	c.Assert(server.shardGroupMap[sg1.Name], Equals, replacement)
 }
 
 func (s *TestSuite) TestSyncVerifiedObjectsWithEmptyState(c *C) {
@@ -373,7 +534,7 @@ func (s *TestSuite) TestEngineFrontendCreateReturnsAlreadyExistsForDuplicate(c *
 
 	updateCh := make(chan interface{}, 1)
 
-	existing := NewEngineFrontend("ef-dup", "engine-a", "vol-a", lhtypes.FrontendSPDKTCPNvmf, 1024, 0, 0, updateCh)
+	existing := NewEngineFrontend("ef-dup", "engine-a", "vol-a", lhtypes.FrontendSPDKTCPNvmf, 1024, 0, 0, updateCh, nil)
 	existing.State = lhtypes.InstanceStateRunning
 
 	srv := &Server{
@@ -503,7 +664,7 @@ func (s *TestSuite) TestEngineFrontendLifecycleRPCsMapKnownErrors(c *C) {
 		}
 	}
 
-	suspendPrecondition := NewEngineFrontend("ef-test", "engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1))
+	suspendPrecondition := NewEngineFrontend("ef-test", "engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1), nil)
 	suspendPrecondition.State = lhtypes.InstanceStateRunning
 	suspendPrecondition.isSwitchingOver = true
 
@@ -512,7 +673,7 @@ func (s *TestSuite) TestEngineFrontendLifecycleRPCsMapKnownErrors(c *C) {
 	c.Assert(ok, Equals, true)
 	c.Assert(st.Code(), Equals, grpccodes.FailedPrecondition)
 
-	resumeUnimplemented := NewEngineFrontend("ef-test", "engine-a", "vol-a", lhtypes.FrontendEmpty, 1024, 0, 0, make(chan interface{}, 1))
+	resumeUnimplemented := NewEngineFrontend("ef-test", "engine-a", "vol-a", lhtypes.FrontendEmpty, 1024, 0, 0, make(chan interface{}, 1), nil)
 	resumeUnimplemented.State = lhtypes.InstanceStateSuspended
 
 	_, err = newServer(resumeUnimplemented).EngineFrontendResume(context.Background(), &spdkrpc.EngineFrontendResumeRequest{Name: "ef-test"})
@@ -520,7 +681,7 @@ func (s *TestSuite) TestEngineFrontendLifecycleRPCsMapKnownErrors(c *C) {
 	c.Assert(ok, Equals, true)
 	c.Assert(st.Code(), Equals, grpccodes.Unimplemented)
 
-	deletePrecondition := NewEngineFrontend("ef-test", "engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1))
+	deletePrecondition := NewEngineFrontend("ef-test", "engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1), nil)
 	deletePrecondition.isSwitchingOver = true
 
 	_, err = newServer(deletePrecondition).EngineFrontendDelete(context.Background(), &spdkrpc.EngineFrontendDeleteRequest{Name: "ef-test"})
@@ -529,7 +690,7 @@ func (s *TestSuite) TestEngineFrontendLifecycleRPCsMapKnownErrors(c *C) {
 	c.Assert(st.Code(), Equals, grpccodes.FailedPrecondition)
 
 	// Delete while isCreating should also return FailedPrecondition
-	deleteWhileCreating := NewEngineFrontend("ef-test", "engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1))
+	deleteWhileCreating := NewEngineFrontend("ef-test", "engine-a", "vol-a", lhtypes.FrontendSPDKTCPBlockdev, 1024, 0, 0, make(chan interface{}, 1), nil)
 	deleteWhileCreating.isCreating = true
 
 	_, err = newServer(deleteWhileCreating).EngineFrontendDelete(context.Background(), &spdkrpc.EngineFrontendDeleteRequest{Name: "ef-test"})
@@ -539,7 +700,7 @@ func (s *TestSuite) TestEngineFrontendLifecycleRPCsMapKnownErrors(c *C) {
 }
 
 func (s *TestSuite) TestEngineFrontendDeleteWaitsForVolumeHostLock(c *C) {
-	ef := NewEngineFrontend("ef-test", "engine-a", "vol-a", lhtypes.FrontendEmpty, 1024, 0, 0, make(chan interface{}, 1))
+	ef := NewEngineFrontend("ef-test", "engine-a", "vol-a", lhtypes.FrontendEmpty, 1024, 0, 0, make(chan interface{}, 1), nil)
 	srv := &Server{
 		engineFrontendMap: map[string]*EngineFrontend{
 			"ef-test": ef,
@@ -593,7 +754,7 @@ func (s *TestSuite) TestEngineFrontendCreateInvalidAddressDoesNotEvictPendingEf(
 	fmt.Println("Testing EngineFrontendCreate with invalid address does not evict a Pending frontend")
 
 	updateCh := make(chan interface{}, 1)
-	existing := NewEngineFrontend("ef-recovering", "engine-a", "vol-a", lhtypes.FrontendSPDKTCPNvmf, 1024, 0, 0, updateCh)
+	existing := NewEngineFrontend("ef-recovering", "engine-a", "vol-a", lhtypes.FrontendSPDKTCPNvmf, 1024, 0, 0, updateCh, nil)
 	// State is Pending (the default from NewEngineFrontend), simulating an
 	// in-progress async recovery.
 
@@ -633,9 +794,9 @@ func (s *TestSuite) TestEngineFrontendCreateEvictsMultiplePendingRecoveries(c *C
 	fmt.Println("Testing EngineFrontendCreate evicts both name and volume Pending recoveries in one request")
 
 	updateCh := make(chan interface{}, 1)
-	sameName := NewEngineFrontend("ef-new", "engine-old-name", "vol-old", lhtypes.FrontendSPDKTCPNvmf, 1024, 0, 0, updateCh)
+	sameName := NewEngineFrontend("ef-new", "engine-old-name", "vol-old", lhtypes.FrontendSPDKTCPNvmf, 1024, 0, 0, updateCh, nil)
 	sameName.metadataDir = "/tmp/name-recovery"
-	sameVolume := NewEngineFrontend("ef-old-volume", "engine-old-volume", "vol-new", lhtypes.FrontendSPDKTCPNvmf, 1024, 0, 0, updateCh)
+	sameVolume := NewEngineFrontend("ef-old-volume", "engine-old-volume", "vol-new", lhtypes.FrontendSPDKTCPNvmf, 1024, 0, 0, updateCh, nil)
 	sameVolume.metadataDir = "/tmp/volume-recovery"
 
 	srv := &Server{

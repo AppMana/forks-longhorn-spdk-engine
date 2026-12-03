@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avast/retry-go/v4"
+	"github.com/avast/retry-go/v5"
 	"github.com/cockroachdb/errors"
 	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc"
@@ -195,7 +195,7 @@ func LaunchTestSPDKTargetDaemon(c *C, execute func(envs []string, name string, a
 func launchTestSPDKGRPCServer(ctx context.Context, c *C, ip string, execute func(envs []string, name string, args []string, timeout time.Duration) (string, error), wg *sync.WaitGroup) *server.Server {
 
 	LaunchTestSPDKTargetDaemon(c, execute)
-	srv, err := server.NewServer(ctx, defaultTestStartPort, defaultTestEndPort)
+	srv, err := server.NewServer(ctx, defaultTestStartPort, defaultTestEndPort, nil)
 	c.Assert(err, IsNil)
 
 	spdkGRPCListener, err := net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(types.SPDKServicePort)))
@@ -287,7 +287,7 @@ func waitForDiskReady(ctx context.Context, spdkCli *client.SPDKClient, loopDevic
 
 	var readyDisk *spdkrpc.Disk
 
-	err := retry.Do(func() error {
+	err := retry.New(opts...).Do(func() error {
 		logrus.Info("Checking if the disk is in 'ready' state")
 		disk, err := spdkCli.DiskGet(defaultTestDiskName, loopDevicePath, diskDriverName)
 		if err != nil {
@@ -301,7 +301,7 @@ func waitForDiskReady(ctx context.Context, spdkCli *client.SPDKClient, loopDevic
 		logrus.Infof("Disk %s is in %v state", disk.Name, disk.State)
 		readyDisk = disk
 		return nil
-	}, opts...)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to wait for disk %s to be in 'ready' state: %w", defaultTestDiskName, err)
 	}
@@ -429,7 +429,7 @@ func (s *TestSuite) TestReplicaCreateWithStateChecks(c *C) {
 func (s *TestSuite) TestReplicaDeletePendingWithoutCleanupIsNoop(c *C) {
 	fmt.Println("Testing SPDK pending replica delete without cleanup is no-op")
 
-	r := server.NewReplica(context.Background(), "test-replica-pending", "test-lvs", "test-lvs-uuid", 0, true, make(chan interface{}, 1))
+	r := server.NewReplica(context.Background(), "test-replica-pending", "test-lvs", "test-lvs-uuid", 0, true, make(chan interface{}, 1), nil)
 	c.Assert(r, NotNil)
 	c.Assert(string(r.State), Equals, types.InstanceStatePending)
 
@@ -508,7 +508,7 @@ func (s *TestSuite) TestSPDKEngineFrontendCreateWithoutEngine(c *C) {
 
 	// Create engine frontend (NVMe/TCP initiator)
 	engineFrontend, err := spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize,
-		net.JoinHostPort(ip, strconv.Itoa(30000)), 0, 0)
+		net.JoinHostPort(ip, strconv.Itoa(30000)), 0, 0, 0)
 	c.Assert(err, IsNil)
 	c.Assert(engineFrontend.State, Equals, types.InstanceStateError)
 	c.Assert(engineFrontend.ErrorMsg, Not(Equals), "")
@@ -681,7 +681,7 @@ func (s *TestSuite) TestSPDKEngineAndEngineFrontendCreateAndDeleteWithDifferentF
 				replicaModeMap[replica.Name] = types.ModeRW
 			}
 
-			engine, err := spdkCli.EngineCreate(engineName, volumeName, test.frontend, defaultTestLvolSize, replicaAddressMap, 1, false, 0)
+			engine, err := spdkCli.EngineCreate(engineName, volumeName, test.frontend, defaultTestLvolSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 			c.Assert(err, IsNil)
 			c.Assert(engine.State, Equals, types.InstanceStateRunning)
 			c.Assert(engine.ErrorMsg, Equals, "")
@@ -705,7 +705,7 @@ func (s *TestSuite) TestSPDKEngineAndEngineFrontendCreateAndDeleteWithDifferentF
 			assertEngineEndpoint(c, e.IP, e.Port, test.expectEngineEndpoint)
 
 			engineFrontend, err := spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, test.frontend, defaultTestLvolSize,
-				net.JoinHostPort(e.IP, strconv.Itoa(int(e.Port))), 0, 0)
+				net.JoinHostPort(e.IP, strconv.Itoa(int(e.Port))), 0, 0, 0)
 			c.Assert(err, IsNil)
 			c.Assert(engineFrontend.State, Equals, types.InstanceStateRunning)
 			c.Assert(engineFrontend.ErrorMsg, Equals, "")
@@ -816,7 +816,7 @@ func (s *TestSuite) TestSPDKEngineFrontendSuspendAndResume(c *C) {
 	}
 
 	// Create engine target
-	engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0)
+	engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 	c.Assert(err, IsNil)
 	c.Assert(engine.State, Equals, types.InstanceStateRunning)
 	c.Assert(engine.ErrorMsg, Equals, "")
@@ -844,7 +844,7 @@ func (s *TestSuite) TestSPDKEngineFrontendSuspendAndResume(c *C) {
 
 	// Create engine frontend (NVMe/TCP initiator)
 	engineFrontend, err := spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize,
-		net.JoinHostPort(e.IP, strconv.Itoa(int(e.Port))), 0, 0)
+		net.JoinHostPort(e.IP, strconv.Itoa(int(e.Port))), 0, 0, 0)
 
 	c.Assert(err, IsNil)
 	c.Assert(engineFrontend.State, Equals, types.InstanceStateRunning)
@@ -1045,7 +1045,7 @@ func (s *TestSuite) TestSPDKEngineFrontendExpand(c *C) {
 	}
 
 	// Create engine target
-	engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0)
+	engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 	c.Assert(err, IsNil)
 	c.Assert(engine.State, Equals, types.InstanceStateRunning)
 	c.Assert(engine.ErrorMsg, Equals, "")
@@ -1073,7 +1073,7 @@ func (s *TestSuite) TestSPDKEngineFrontendExpand(c *C) {
 
 	// Create engine frontend (NVMe/TCP initiator)
 	engineFrontend, err := spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize,
-		net.JoinHostPort(e.IP, strconv.Itoa(int(e.Port))), 0, 0)
+		net.JoinHostPort(e.IP, strconv.Itoa(int(e.Port))), 0, 0, 0)
 
 	c.Assert(err, IsNil)
 	c.Assert(engineFrontend.State, Equals, types.InstanceStateRunning)
@@ -1187,14 +1187,14 @@ func (s *TestSuite) TestSPDKEngineSnapshotCreateAndDelete(c *C) {
 		replicaModeMap[replica.Name] = types.ModeRW
 	}
 
-	engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0)
+	engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 	c.Assert(err, IsNil)
 	c.Assert(engine.State, Equals, types.InstanceStateRunning)
 	c.Assert(engine.ReplicaAddressMap, DeepEquals, replicaAddressMap)
 	c.Assert(engine.ReplicaModeMap, DeepEquals, replicaModeMap)
 
 	engineFrontend, err := spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize,
-		net.JoinHostPort(ip, strconv.Itoa(int(engine.Port))), 0, 0)
+		net.JoinHostPort(ip, strconv.Itoa(int(engine.Port))), 0, 0, 0)
 	c.Assert(err, IsNil)
 	c.Assert(engineFrontend, NotNil)
 
@@ -1338,7 +1338,7 @@ func (s *TestSuite) TestSPDKEngineFrontendSnapshotRevert(c *C) {
 				replicaAddressMap[replica.Name] = net.JoinHostPort(ip, strconv.Itoa(int(replica.PortStart)))
 			}
 
-			engine, err := spdkCli.EngineCreate(engineName, volumeName, tc.engineFrontendType, defaultTestLvolSize, replicaAddressMap, 1, false, 0)
+			engine, err := spdkCli.EngineCreate(engineName, volumeName, tc.engineFrontendType, defaultTestLvolSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 			c.Assert(err, IsNil)
 			c.Assert(engine, NotNil)
 			if engine.State != types.InstanceStateRunning {
@@ -1348,7 +1348,7 @@ func (s *TestSuite) TestSPDKEngineFrontendSnapshotRevert(c *C) {
 			engineFrontendTargetAddress := net.JoinHostPort(ip, strconv.Itoa(int(engine.Port)))
 
 			engineFrontend, err := spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, tc.engineFrontendType, defaultTestLvolSize,
-				engineFrontendTargetAddress, 0, 0)
+				engineFrontendTargetAddress, 0, 0, 0)
 			c.Assert(err, IsNil)
 			c.Assert(engineFrontend, NotNil)
 
@@ -1483,7 +1483,7 @@ func (s *TestSuite) TestRuntimeMonitoringVerifyMultipleReplicasReconstruction(c 
 			}(name)
 		}
 
-		err := retry.Do(func() error {
+		err := retry.New(monitoringRetryOpts(env.ctx, 8)...).Do(func() error {
 			for _, name := range replicaNames {
 				replica, err := env.spdkCli.ReplicaGet(name)
 				if err != nil {
@@ -1494,7 +1494,7 @@ func (s *TestSuite) TestRuntimeMonitoringVerifyMultipleReplicasReconstruction(c 
 				}
 			}
 			return nil
-		}, monitoringRetryOpts(env.ctx, 8)...)
+		})
 		c.Assert(err, IsNil)
 
 		replicaMap, err := env.spdkCli.ReplicaList()
@@ -1552,7 +1552,7 @@ func (s *TestSuite) TestRuntimeMonitoringVerifyMixedValidAndInvalidLvolNames(c *
 		}()
 
 		// Wait for both the valid replica and mismatching-size replica to be detected
-		err = retry.Do(func() error {
+		err = retry.New(monitoringRetryOpts(env.ctx, 8)...).Do(func() error {
 			replica, err := env.spdkCli.ReplicaGet(validReplicaName)
 			if err != nil {
 				return err
@@ -1568,7 +1568,7 @@ func (s *TestSuite) TestRuntimeMonitoringVerifyMixedValidAndInvalidLvolNames(c *
 				return fmt.Errorf("replica %s state is %s, expected %s", mismatchReplica.Name, mismatchReplica.State, types.InstanceStateStopped)
 			}
 			return nil
-		}, monitoringRetryOpts(env.ctx, 8)...)
+		})
 		c.Assert(err, IsNil)
 
 		// Verify the mismatching-size replica is reconstructed with the wrong specSize.
@@ -1609,16 +1609,16 @@ func (s *TestSuite) TestRuntimeMonitoringVerifyStaleCacheRemoval(c *C) {
 			_, _ = env.rawSPDKCli.BdevLvolDelete(replicaAlias)
 		}()
 
-		err = retry.Do(func() error {
+		err = retry.New(monitoringRetryOpts(env.ctx, 8)...).Do(func() error {
 			_, err := env.spdkCli.ReplicaGet(replicaName)
 			return err
-		}, monitoringRetryOpts(env.ctx, 8)...)
+		})
 		c.Assert(err, IsNil)
 
 		_, err = env.rawSPDKCli.BdevLvolDelete(replicaAlias)
 		c.Assert(err, IsNil)
 
-		err = retry.Do(func() error {
+		err = retry.New(monitoringRetryOpts(env.ctx, 8)...).Do(func() error {
 			_, err := env.spdkCli.ReplicaGet(replicaName)
 			if isReplicaNotFound(err) {
 				return nil
@@ -1627,7 +1627,7 @@ func (s *TestSuite) TestRuntimeMonitoringVerifyStaleCacheRemoval(c *C) {
 				return fmt.Errorf("replica %s still exists in cache", replicaName)
 			}
 			return err
-		}, monitoringRetryOpts(env.ctx, 8)...)
+		})
 		c.Assert(err, IsNil)
 	})
 }
@@ -1648,7 +1648,7 @@ func (s *TestSuite) TestRuntimeMonitoringVerifySkipRebuildingAndCloningLvol(c *C
 			}(name)
 		}
 
-		err := retry.Do(func() error {
+		err := retry.New(monitoringRetryOpts(env.ctx, 4)...).Do(func() error {
 			for _, name := range []string{rebuildingLvolName, cloningLvolName, baseReplicaName} {
 				_, err := env.spdkCli.ReplicaGet(name)
 				if !isReplicaNotFound(err) {
@@ -1659,7 +1659,7 @@ func (s *TestSuite) TestRuntimeMonitoringVerifySkipRebuildingAndCloningLvol(c *C
 				}
 			}
 			return nil
-		}, monitoringRetryOpts(env.ctx, 4)...)
+		})
 		c.Assert(err, IsNil)
 	})
 }
@@ -1677,7 +1677,7 @@ func (s *TestSuite) TestRuntimeMonitoringVerifyCleanupOrphanBackingImageTempHead
 			_, _ = env.rawSPDKCli.BdevLvolDelete(tempHeadAlias)
 		}()
 
-		err = retry.Do(func() error {
+		err = retry.New(monitoringRetryOpts(env.ctx, 8)...).Do(func() error {
 			bdevs, err := env.rawSPDKCli.BdevGetBdevs("", 0)
 			if err != nil {
 				return err
@@ -1690,7 +1690,7 @@ func (s *TestSuite) TestRuntimeMonitoringVerifyCleanupOrphanBackingImageTempHead
 				}
 			}
 			return nil
-		}, monitoringRetryOpts(env.ctx, 8)...)
+		})
 		c.Assert(err, IsNil)
 	})
 }
@@ -1780,7 +1780,8 @@ func (s *TestSuite) TestSPDKEngineCreateWithSalvageRequested(c *C) {
 	primaryNQN := helpertypes.GetNQN(primaryReplica.Name)
 	primaryPort := strconv.Itoa(int(primaryReplica.PortStart))
 
-	_, err = helperinitiator.ConnectTarget(ip, primaryPort, primaryNQN, ne)
+	// The replica subsystem rejects the default host NQN ConnectTarget presents.
+	err = connectTargetWithInternalHostNQN(ip, primaryPort, primaryNQN, ne)
 	c.Assert(err, IsNil)
 	defer func() {
 		err := helperinitiator.DisconnectTarget(primaryNQN, ne)
@@ -1818,7 +1819,7 @@ func (s *TestSuite) TestSPDKEngineCreateWithSalvageRequested(c *C) {
 		replicaAddressMap[replica.Name] = net.JoinHostPort(ip, strconv.Itoa(int(replica.PortStart)))
 	}
 
-	engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, true, 0)
+	engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, true, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 	c.Assert(err, IsNil)
 	c.Assert(engine, NotNil)
 	c.Assert(engine.State, Equals, types.InstanceStateRunning)
@@ -1831,7 +1832,7 @@ func (s *TestSuite) TestSPDKEngineCreateWithSalvageRequested(c *C) {
 	c.Assert(err, IsNil)
 
 	engineFrontend, err := spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize,
-		net.JoinHostPort(e.IP, strconv.Itoa(int(e.Port))), 0, 0)
+		net.JoinHostPort(e.IP, strconv.Itoa(int(e.Port))), 0, 0, 0)
 	c.Assert(err, IsNil)
 	c.Assert(engineFrontend.State, Equals, types.InstanceStateRunning)
 
@@ -1974,7 +1975,7 @@ func (s *TestSuite) TestSPDKMultipleThread(c *C) {
 				replica2.Name: types.ModeRW,
 			}
 			endpoint := helperutil.GetLonghornDevicePath(volumeName)
-			engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0)
+			engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 			c.Assert(err, IsNil)
 			c.Assert(engine.ErrorMsg, Equals, "")
 			c.Assert(engine.State, Equals, types.InstanceStateRunning)
@@ -1982,7 +1983,7 @@ func (s *TestSuite) TestSPDKMultipleThread(c *C) {
 			c.Assert(engine.ReplicaModeMap, DeepEquals, replicaModeMap)
 
 			engineFrontend, err := spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize,
-				net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0)
+				net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0, 0)
 			c.Assert(err, IsNil)
 			c.Assert(engineFrontend.Endpoint, Equals, endpoint)
 			c.Assert(engine.IP, Not(Equals), "")
@@ -2073,7 +2074,7 @@ func (s *TestSuite) TestSPDKMultipleThread(c *C) {
 				replica1.Name: net.JoinHostPort(ip, strconv.Itoa(int(replica1.PortStart))),
 				replica2.Name: net.JoinHostPort(ip, strconv.Itoa(int(replica2.PortStart))),
 			}
-			engine, err = spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0)
+			engine, err = spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 			c.Assert(err, IsNil)
 			c.Assert(engine.ErrorMsg, Equals, "")
 			c.Assert(engine.State, Equals, types.InstanceStateRunning)
@@ -2081,7 +2082,7 @@ func (s *TestSuite) TestSPDKMultipleThread(c *C) {
 			c.Assert(engine.Port, Not(Equals), int32(0))
 
 			engineFrontend, err = spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize,
-				net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0)
+				net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0, 0)
 			c.Assert(err, IsNil)
 			c.Assert(engineFrontend.Endpoint, Equals, endpoint)
 
@@ -2127,7 +2128,7 @@ func (s *TestSuite) TestSPDKMultipleThread(c *C) {
 			c.Assert(replica3.Head.CreationTime, Not(Equals), "")
 			c.Assert(replica3.Head.Parent, Equals, "")
 
-			err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaName3, net.JoinHostPort(ip, strconv.Itoa(int(replica3.PortStart))), defaultTestFastSync)
+			err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaName3, net.JoinHostPort(ip, strconv.Itoa(int(replica3.PortStart))), defaultTestFastSync, nil)
 			c.Assert(err, IsNil)
 
 			WaitForReplicaRebuildingComplete(c, spdkCli, engineName, replicaName3)
@@ -2361,7 +2362,7 @@ func (s *TestSuite) spdkMultipleThreadSnapshotOpsAndRebuilding(c *C, withBacking
 				replica2.Name: types.ModeRW,
 			}
 			endpoint := helperutil.GetLonghornDevicePath(volumeName)
-			engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0)
+			engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 			c.Assert(err, IsNil)
 			c.Assert(engine.ErrorMsg, Equals, "")
 			c.Assert(engine.State, Equals, types.InstanceStateRunning)
@@ -2371,7 +2372,7 @@ func (s *TestSuite) spdkMultipleThreadSnapshotOpsAndRebuilding(c *C, withBacking
 			c.Assert(engine.Port, Not(Equals), int32(0))
 
 			engineFrontend, err := spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize,
-				net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0)
+				net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0, 0)
 			c.Assert(err, IsNil)
 			c.Assert(engineFrontend.Endpoint, Equals, endpoint)
 
@@ -2921,7 +2922,7 @@ func (s *TestSuite) spdkMultipleThreadSnapshotOpsAndRebuilding(c *C, withBacking
 			c.Assert(replica3.State, Equals, types.InstanceStateRunning)
 			c.Assert(replica3.PortStart, Not(Equals), int32(0))
 			// Start the 1st rebuilding and wait for the completion
-			err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaName3, net.JoinHostPort(ip, strconv.Itoa(int(replica3.PortStart))), defaultTestFastSync)
+			err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaName3, net.JoinHostPort(ip, strconv.Itoa(int(replica3.PortStart))), defaultTestFastSync, nil)
 			c.Assert(err, IsNil)
 			WaitForReplicaRebuildingComplete(c, spdkCli, engineName, replicaName3)
 			// While the volume head data written before rebuilding remains
@@ -3019,7 +3020,7 @@ func (s *TestSuite) spdkMultipleThreadSnapshotOpsAndRebuilding(c *C, withBacking
 			c.Assert(replica4.State, Equals, types.InstanceStateRunning)
 			c.Assert(replica4.PortStart, Not(Equals), int32(0))
 			// Start the 2nd rebuilding and wait for the completion
-			err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaName4, net.JoinHostPort(ip, strconv.Itoa(int(replica4.PortStart))), defaultTestFastSync)
+			err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaName4, net.JoinHostPort(ip, strconv.Itoa(int(replica4.PortStart))), defaultTestFastSync, nil)
 			c.Assert(err, IsNil)
 			WaitForReplicaRebuildingComplete(c, spdkCli, engineName, replicaName4)
 			// While the volume head data written before rebuilding remains
@@ -3429,14 +3430,14 @@ func (s *TestSuite) spdkMultipleThreadFastRebuilding(c *C, withBackingImage bool
 			}
 
 			vol.endpoint = helperutil.GetLonghornDevicePath(vol.volumeName)
-			engine, err := spdkCli.EngineCreate(vol.engineName, vol.volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLargeLvolSize, vol.replicaAddressMap, 1, false, 0)
+			engine, err := spdkCli.EngineCreate(vol.engineName, vol.volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLargeLvolSize, vol.replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 			if err != nil {
 				createErrs[idx] = fmt.Errorf("failed to create engine for vol %d: %w", idx, err)
 				return
 			}
 
 			engineFrontend, err := spdkCli.EngineFrontendCreate(vol.engineFrontendName, vol.volumeName, vol.engineName, types.FrontendSPDKTCPBlockdev, defaultTestLargeLvolSize,
-				net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0)
+				net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0, 0)
 			if err != nil {
 				createErrs[idx] = fmt.Errorf("failed to create engine frontend for vol %d: %w", idx, err)
 				return
@@ -3626,11 +3627,6 @@ func (s *TestSuite) spdkMultipleThreadFastRebuilding(c *C, withBackingImage bool
 			offsetInMB = 2 * dataCountInMB
 
 			err = writeDataToBlockDevice(ne, endpoint, offsetInMB, dataCountInMB)
-			if err != nil {
-				fmt.Printf("Error writing data before creating snap31 for volume %s: %v\n", volumeName, err)
-				time.Sleep(60000 * time.Second)
-				fmt.Printf("After sleep, still error writing data before creating snap31 for volume %s: %v\n", volumeName, err)
-			}
 			c.Assert(err, IsNil)
 			cksumBefore31, err := util.GetFileChunkChecksum(endpoint, offsetInMB*helpertypes.MiB, dataCountInMB*helpertypes.MiB)
 			c.Assert(err, IsNil)
@@ -3723,7 +3719,7 @@ func (s *TestSuite) spdkMultipleThreadFastRebuilding(c *C, withBackingImage bool
 			c.Assert(err, IsNil)
 			err = spdkCli.EngineDelete(engineName)
 			c.Assert(err, IsNil)
-			engine, err = spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLargeLvolSize, replicaTmpAddressMap, 1, false, 0)
+			engine, err = spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLargeLvolSize, replicaTmpAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 			c.Assert(err, IsNil)
 			c.Assert(engine.State, Equals, types.InstanceStateRunning)
 			c.Assert(engine.ReplicaAddressMap, DeepEquals, replicaTmpAddressMap)
@@ -3731,7 +3727,7 @@ func (s *TestSuite) spdkMultipleThreadFastRebuilding(c *C, withBackingImage bool
 			c.Assert(engine.Port, Not(Equals), int32(0))
 
 			engineFrontend, err = spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, types.FrontendSPDKTCPBlockdev, defaultTestLargeLvolSize,
-				net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0)
+				net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0, 0)
 			c.Assert(err, IsNil)
 			c.Assert(engineFrontend.Endpoint, Equals, endpoint)
 
@@ -3876,7 +3872,7 @@ func (s *TestSuite) spdkMultipleThreadFastRebuilding(c *C, withBackingImage bool
 			c.Assert(err, IsNil)
 
 			// Relaunch engine with the correct replica
-			engine, err = spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLargeLvolSize, replicaAddressMap, 1, false, 0)
+			engine, err = spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLargeLvolSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 			c.Assert(err, IsNil)
 			c.Assert(engine.State, Equals, types.InstanceStateRunning)
 			c.Assert(engine.ReplicaAddressMap, DeepEquals, replicaAddressMap)
@@ -3884,12 +3880,12 @@ func (s *TestSuite) spdkMultipleThreadFastRebuilding(c *C, withBackingImage bool
 			c.Assert(engine.Port, Not(Equals), int32(0))
 
 			engineFrontend, err = spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, types.FrontendSPDKTCPBlockdev, defaultTestLargeLvolSize,
-				net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0)
+				net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0, 0)
 			c.Assert(err, IsNil)
 			c.Assert(engineFrontend.Endpoint, Equals, endpoint)
 
 			// And start the 1st rebuilding and wait for the completion
-			err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaName1, net.JoinHostPort(ip, strconv.Itoa(int(replica1.PortStart))), defaultTestFastSync)
+			err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaName1, net.JoinHostPort(ip, strconv.Itoa(int(replica1.PortStart))), defaultTestFastSync, nil)
 			c.Assert(err, IsNil)
 			// The rebuilding should be pretty fast since all existing snapshots and the previous head are there
 			WaitForReplicaRebuildingCompleteTimeout(c, spdkCli, engineName, replicaName1, 300)
@@ -4229,7 +4225,7 @@ func revertSnapshot(c *C, spdkCli *client.SPDKClient, snapshotName, volumeName, 
 		c.Assert(err, IsNil)
 		err = spdkCli.EngineDelete(engineName)
 		c.Assert(err, IsNil)
-		engine, err = spdkCli.EngineCreate(engineName, volumeName, types.FrontendEmpty, volumeSize, replicaAddressMap, 1, false, 0)
+		engine, err = spdkCli.EngineCreate(engineName, volumeName, types.FrontendEmpty, volumeSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 		c.Assert(err, IsNil)
 		c.Assert(engine.State, Equals, types.InstanceStateRunning)
 		c.Assert(engine.ReplicaAddressMap, DeepEquals, replicaAddressMap)
@@ -4245,14 +4241,14 @@ func revertSnapshot(c *C, spdkCli *client.SPDKClient, snapshotName, volumeName, 
 		c.Assert(err, IsNil)
 		err = spdkCli.EngineDelete(engineName)
 		c.Assert(err, IsNil)
-		engine, err = spdkCli.EngineCreate(engineName, volumeName, prevFrontend, volumeSize, replicaAddressMap, 1, false, 0)
+		engine, err = spdkCli.EngineCreate(engineName, volumeName, prevFrontend, volumeSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 		c.Assert(err, IsNil)
 		c.Assert(engine.State, Equals, types.InstanceStateRunning)
 		c.Assert(engine.ReplicaAddressMap, DeepEquals, replicaAddressMap)
 		c.Assert(engine.Port, Not(Equals), int32(0))
 
 		engineFrontend, err := spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, prevFrontend, volumeSize,
-			net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0)
+			net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0, 0)
 		c.Assert(err, IsNil)
 		c.Assert(engineFrontend.Endpoint, Equals, prevEndpoint)
 	}
@@ -4394,12 +4390,12 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAdd(c *C) {
 	replicaAddressMap[replicaNames[0]] = net.JoinHostPort(ip, strconv.Itoa(int(replica.PortStart)))
 
 	// 2. Create Engine with 1 replica
-	engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0)
+	engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 	c.Assert(err, IsNil)
 
 	// 3. Create Engine Frontend
 	engineFrontend, err := spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize,
-		net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0)
+		net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0, 0)
 	c.Assert(err, IsNil)
 	c.Assert(engineFrontend.State, Equals, types.InstanceStateRunning)
 
@@ -4423,11 +4419,11 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAdd(c *C) {
 	replicas[replicaNames[1]] = replica2
 	replica2Address := net.JoinHostPort(ip, strconv.Itoa(int(replica2.PortStart)))
 
-	err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaNames[1], replica2Address, defaultTestFastSync)
+	err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaNames[1], replica2Address, defaultTestFastSync, nil)
 	c.Assert(err, IsNil)
 
 	// 8. Wait for Replica Add to Complete
-	err = retry.Do(func() error {
+	err = retry.New(retry.Delay(1*time.Second), retry.Attempts(60)).Do(func() error {
 		e, err := spdkCli.EngineGet(engineName)
 		if err != nil {
 			return err
@@ -4436,7 +4432,7 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAdd(c *C) {
 			return fmt.Errorf("replica %s is not RW yest: %v", replicaNames[1], e.ReplicaModeMap[replicaNames[1]])
 		}
 		return nil
-	}, retry.Delay(1*time.Second), retry.Attempts(60))
+	})
 	c.Assert(err, IsNil)
 
 	// 9. Verify rebuilt replica works with the engine by removing replica 1
@@ -4539,12 +4535,12 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAddErrorHandling(c *C) {
 	replicaAddressMap[replicaNames[0]] = net.JoinHostPort(ip, strconv.Itoa(int(replica.PortStart)))
 
 	// 2. Create Engine with 1 replica
-	engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0)
+	engine, err := spdkCli.EngineCreate(engineName, volumeName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 	c.Assert(err, IsNil)
 
 	// 3. Create Engine Frontend
 	engineFrontend, err := spdkCli.EngineFrontendCreate(engineFrontendName, volumeName, engineName, types.FrontendSPDKTCPBlockdev, defaultTestLvolSize,
-		net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0)
+		net.JoinHostPort(engine.IP, strconv.Itoa(int(engine.Port))), 0, 0, 0)
 	c.Assert(err, IsNil)
 	c.Assert(engineFrontend.State, Equals, types.InstanceStateRunning)
 
@@ -4565,7 +4561,7 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAddErrorHandling(c *C) {
 	// The Engine sets the mode to ERR before running SPDK cleanup, so this
 	// returns quickly without waiting for detach timeouts.
 	waitForReplicaERR := func(replicaName string) {
-		err = retry.Do(func() error {
+		err = retry.New(retry.Delay(500*time.Millisecond), retry.Attempts(30)).Do(func() error {
 			e, err := spdkCli.EngineGet(engineName)
 			if err != nil {
 				return err
@@ -4578,7 +4574,7 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAddErrorHandling(c *C) {
 				return fmt.Errorf("replica %s mode is %v, expected ERR", replicaName, mode)
 			}
 			return nil
-		}, retry.Delay(500*time.Millisecond), retry.Attempts(30))
+		})
 		c.Assert(err, IsNil)
 	}
 
@@ -4590,7 +4586,7 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAddErrorHandling(c *C) {
 	})
 
 	// Call ReplicaAdd (async)
-	err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaNames[1], replica2Address, defaultTestFastSync)
+	err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaNames[1], replica2Address, defaultTestFastSync, nil)
 	c.Assert(err, IsNil) // Should be nil as it returns immediately
 
 	waitForReplicaERR(replicaNames[1])
@@ -4630,7 +4626,7 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAddErrorHandling(c *C) {
 		},
 	})
 
-	err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaNames[1], replica2Address, defaultTestFastSync)
+	err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaNames[1], replica2Address, defaultTestFastSync, nil)
 	c.Assert(err, IsNil)
 
 	waitForReplicaERR(replicaNames[1])
@@ -4664,7 +4660,7 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAddErrorHandling(c *C) {
 	}
 	internalEngine.SetReplicaAdder(finishErrMock)
 
-	err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaNames[1], replica2Address, defaultTestFastSync)
+	err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaNames[1], replica2Address, defaultTestFastSync, nil)
 	c.Assert(err, IsNil)
 
 	waitForReplicaERR(replicaNames[1])
@@ -4703,7 +4699,7 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAddErrorHandling(c *C) {
 		}
 	})
 
-	err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaNames[1], replica2Address, defaultTestFastSync)
+	err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaNames[1], replica2Address, defaultTestFastSync, nil)
 	c.Assert(err, IsNil)
 
 	// Wait for the Phase 2 hook to fire and report lock status
@@ -4718,7 +4714,7 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAddErrorHandling(c *C) {
 	internalEngine.SetReplicaAddFinishUnlockedHook(nil)
 
 	// Wait for Replica Add to Complete
-	err = retry.Do(func() error {
+	err = retry.New(retry.Delay(1*time.Second), retry.Attempts(60)).Do(func() error {
 		e, err := spdkCli.EngineGet(engineName)
 		if err != nil {
 			return err
@@ -4727,7 +4723,7 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAddErrorHandling(c *C) {
 			return fmt.Errorf("replica %s is not RW yet: %v", replicaNames[1], e.ReplicaModeMap[replicaNames[1]])
 		}
 		return nil
-	}, retry.Delay(1*time.Second), retry.Attempts(60))
+	})
 	c.Assert(err, IsNil)
 
 	// 6c. Test MockReplicaAdder fallback always uses the real adder.
@@ -4751,10 +4747,10 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAddErrorHandling(c *C) {
 	})
 	internalEngine.SetReplicaAdder(&server.MockReplicaAdder{})
 
-	err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaNames[1], replica2Address, defaultTestFastSync)
+	err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, replicaNames[1], replica2Address, defaultTestFastSync, nil)
 	c.Assert(err, IsNil)
 
-	err = retry.Do(func() error {
+	err = retry.New(retry.Delay(1*time.Second), retry.Attempts(60)).Do(func() error {
 		e, err := spdkCli.EngineGet(engineName)
 		if err != nil {
 			return err
@@ -4763,7 +4759,7 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAddErrorHandling(c *C) {
 			return fmt.Errorf("replica %s is not RW yet after fallback test: %v", replicaNames[1], e.ReplicaModeMap[replicaNames[1]])
 		}
 		return nil
-	}, retry.Delay(1*time.Second), retry.Attempts(60))
+	})
 	c.Assert(err, IsNil)
 
 	internalEngine.SetReplicaAdder(nil)
@@ -4776,6 +4772,32 @@ func (s *TestSuite) TestSPDKEngineFrontendReplicaAddErrorHandling(c *C) {
 	c.Assert(err, IsNil)
 	err = f.Close()
 	c.Assert(err, IsNil)
+
+	// 7. Test synchronous destination setup failure through the frontend wrapper.
+	// Reuse a reachable replica address with a missing replica name so
+	// ReplicaRebuildingDstStart fails deterministically without a transport timeout.
+	missingReplicaName := fmt.Sprintf("%s-replica-missing", volumeName)
+	missingReplicaAddress := replica2Address
+	err = spdkCli.EngineFrontendReplicaAdd(engineFrontendName, missingReplicaName, missingReplicaAddress, defaultTestFastSync, nil)
+	c.Assert(err, NotNil)
+
+	engine, err = spdkCli.EngineGet(engineName)
+	c.Assert(err, IsNil)
+	c.Assert(engine.State, Equals, types.InstanceStateRunning)
+	c.Assert(engine.ErrorMsg, Equals, "")
+	c.Assert(engine.ReplicaModeMap[missingReplicaName], Equals, types.ModeERR)
+	for _, replicaName := range replicaNames {
+		c.Assert(engine.ReplicaModeMap[replicaName], Equals, types.ModeRW)
+	}
+
+	engineFrontend, err = spdkCli.EngineFrontendGet(engineFrontendName)
+	c.Assert(err, IsNil)
+	c.Assert(engineFrontend.State, Equals, types.InstanceStateRunning)
+	c.Assert(engineFrontend.ErrorMsg, Equals, "")
+	c.Assert(engineFrontend.Endpoint, Equals, endpoint)
+
+	continuedData := writePatternToBlockDevice(c, endpoint, 'R', 4096, 4096)
+	readAndVerifyBlockDevicePattern(c, endpoint, continuedData, 4096)
 }
 
 func (s *TestSuite) TestSPDKEngineReplicaAddWithoutEngineFrontendInfo(c *C) {
@@ -4844,7 +4866,7 @@ func (s *TestSuite) TestSPDKEngineReplicaAddWithoutEngineFrontendInfo(c *C) {
 		replicaNames[0]: net.JoinHostPort(ip, strconv.Itoa(int(replica1.PortStart))),
 	}
 
-	_, err = spdkCli.EngineCreate(engineName, volumeName, types.FrontendEmpty, defaultTestLvolSize, replicaAddressMap, 1, false, 0)
+	_, err = spdkCli.EngineCreate(engineName, volumeName, types.FrontendEmpty, defaultTestLvolSize, replicaAddressMap, 1, false, 0, spdkrpc.DataLayoutType_DATA_LAYOUT_TYPE_REPLICATED)
 	c.Assert(err, IsNil)
 
 	replica2, err := spdkCli.ReplicaCreate(replicaNames[1], defaultTestDiskName, disk.Uuid, defaultTestLvolSize, defaultTestReplicaPortCount, "")
@@ -4852,10 +4874,10 @@ func (s *TestSuite) TestSPDKEngineReplicaAddWithoutEngineFrontendInfo(c *C) {
 	replicas[replicaNames[1]] = replica2
 	replica2Address := net.JoinHostPort(ip, strconv.Itoa(int(replica2.PortStart)))
 
-	err = spdkCli.EngineReplicaAdd(engineName, replicaNames[1], replica2Address, defaultTestFastSync, "", "")
+	err = spdkCli.EngineReplicaAdd(engineName, replicaNames[1], replica2Address, defaultTestFastSync, "", "", nil)
 	c.Assert(err, IsNil)
 
-	err = retry.Do(func() error {
+	err = retry.New(retry.Delay(1*time.Second), retry.Attempts(60)).Do(func() error {
 		e, err := spdkCli.EngineGet(engineName)
 		if err != nil {
 			return err
@@ -4864,7 +4886,7 @@ func (s *TestSuite) TestSPDKEngineReplicaAddWithoutEngineFrontendInfo(c *C) {
 			return fmt.Errorf("replica %s is not RW yet: %v", replicaNames[1], e.ReplicaModeMap[replicaNames[1]])
 		}
 		return nil
-	}, retry.Delay(1*time.Second), retry.Attempts(60))
+	})
 	c.Assert(err, IsNil)
 }
 
@@ -4901,24 +4923,28 @@ func readAndVerifyBlockDevicePattern(c *C, endpoint string, expected []byte, off
 	c.Assert(readBuf, DeepEquals, expected)
 }
 
+// internalHostID pairs with InternalHostNQN below; the kernel rejects reusing
+// the default host ID with a different host NQN.
+const internalHostID = "5f8e6cb3-0000-4000-8000-3fb3a1a73d9e"
+
+// connectTargetWithInternalHostNQN kernel-connects to a subsystem restricted
+// to the internal host NQN. Test-only: no production path does this.
+func connectTargetWithInternalHostNQN(ip, port, nqn string, ne *commonns.Executor) error {
+	_, err := ne.Execute(nil, "nvme", []string{
+		"connect",
+		"-t", "tcp",
+		"--nqn", nqn,
+		"-I", internalHostID,
+		"-q", helpertypes.InternalHostNQN,
+		"-a", ip,
+		"-s", port,
+		"-o", "json",
+	}, helpertypes.ExecuteTimeout)
+	return err
+}
+
 func writeDataToBlockDevice(ne *commonns.Executor, endpoint string, offsetInMB, dataCountInMB int64) error {
-	return retry.Do(
-		func() error {
-			_, err := ne.Execute(
-				nil,
-				"dd",
-				[]string{
-					"if=/dev/urandom",
-					fmt.Sprintf("of=%s", endpoint),
-					"bs=1M",
-					fmt.Sprintf("count=%d", dataCountInMB),
-					fmt.Sprintf("seek=%d", offsetInMB),
-					"status=none",
-				},
-				defaultTestExecuteTimeout,
-			)
-			return err
-		},
+	return retry.New(
 		retry.Attempts(30),
 		retry.Delay(1*time.Second),
 		retry.DelayType(retry.FixedDelay),
@@ -4929,5 +4955,24 @@ func writeDataToBlockDevice(ne *commonns.Executor, endpoint string, offsetInMB, 
 				"error":   err,
 			}).Warn("Write data to block device failed, retrying...")
 		}),
+	).Do(
+		func() error {
+			_, err := ne.Execute(
+				nil,
+				"dd",
+				[]string{
+					"if=/dev/urandom",
+					fmt.Sprintf("of=%s", endpoint),
+					"bs=1M",
+					fmt.Sprintf("count=%d", dataCountInMB),
+					fmt.Sprintf("seek=%d", offsetInMB),
+					"oflag=direct",
+					"conv=notrunc,fsync",
+					"status=none",
+				},
+				defaultTestExecuteTimeout,
+			)
+			return err
+		},
 	)
 }
